@@ -212,129 +212,278 @@ def rk4(f, t, T, dt):
 
 def main():
 
-    # Ordre : 0 zénith, 1 nadir, 2 +v, 3 -v, 4 Nord, 5 Sud
+    import csv
+
+    # Ordre des faces
     faces = ["zen", "nad", "+v", "-v", "N", "S"]
 
     # Géométrie du CubeSat 3U
-    L = 0.30   # m
-    l = 0.10   # m
-    M = 4.0    # kg
+    L = 0.3405
+    l = 0.10
+    M = 4.0
 
     A, masses = geometrie(L, l, M)
 
-    # Propriétés thermiques (valeurs actuelles de travail)
-    epsilon = 0.8
-    alpha = 0.6
-    c = 900.0  # J/(kg K)
+    # Matériau de surface : (absorptivité, émissivité)
+    revetements = {
+        "Aluminium poli": (0.15, 0.05),
+        "Aluminium brillant": (0.30, 0.31),
+        "AZW-LA-II": (0.09, 0.91),
+        "Aeroglaze A276": (0.26, 0.88),
+        "Teflon argente": (0.08, 0.78)
+    }
 
+    # Paramètres communs aux simulations
+    c = 900.0
     C = masses * c
+    G = 1.0
 
-    # Températures initiales
-    temperatures = np.full(6, 290.0)
-
-    # Paramètres orbitaux
-    h = 500e3        # m
+    h = 500e3
     tau = periode_orbitale(h)
-
-    print("Période orbitale (min) :", tau / 60)
     beta = np.deg2rad(30)
 
-    # Flux solaire incident
-    q_soleil = 1361.0  # W/m²
-
-    # Éclipse et facteurs d'incidence
-    f_E = fraction_eclipse(beta, R_TERRE, h)
-
-    t = 0.0
-    s = eclairement(t, tau, f_E)
-    facteurs = F(tau, t, beta, s)
-
-    # Puissance solaire absorbée
-    Q_sol = puissance_solaire(alpha, A, facteurs, q_soleil)
-
-    # print("Faces :", faces)
-    # print("Facteurs d'incidence :", facteurs)
-    # print("Puissances solaires (W) :", Q_sol)
+    q_soleil = 1361.0
 
     a, q_IR = flux_terrestres(beta)
-
-    Q_albedo, Q_IR = puissance_terrestre(
-        alpha, epsilon, A, s, a, q_soleil, q_IR
-    )
-
-    # print("Albédo (W) :", Q_albedo)
-    # print("IR terrestre (W) :", Q_IR)
-
-    Q_rad = puissance_rayonnement(epsilon, A, temperatures)
-    # print("Rayonnement émis (W) :", Q_rad)
-
-    # Paramètre de conduction provisoire
-    G = 1.0  # W/K, uniquement pour tester l'intégration
-
-    # Préparer le système différentiel
-    a, q_IR = flux_terrestres(beta)
     f_E = fraction_eclipse(beta, R_TERRE, h)
-
-    f = lambda t, T: derivees(
-        t, T, C, A, alpha, epsilon,
-        q_soleil, beta, tau, f_E, a, q_IR, G
-    )
-
-    # Paramètres temporels
-    dt = 0.1  # Pas de temps (s)
-    nb_orbites = 15
-    temps_final = nb_orbites * tau
-
-    temps = np.arange(0, temps_final + dt, dt)
-
-    # Tableau des températures : une ligne par instant,
-    # une colonne par face
-    T = np.zeros((len(temps), 6))
-    T[0] = temperatures
 
     # Intégration temporelle
-    for i in range(len(temps) - 1):
-        T[i + 1] = rk4(f, temps[i], T[i], dt)
+    dt_souhaite = 1.0
+    nb_orbites = 70
+    tolerance = 0.01
 
-    T_orbite_precedente = np.array([
-        np.interp(temps[-1] - tau, temps, T[:, j])
-        for j in range(6)
-    ])
+    # Même nombre de pas pour chaque orbite
+    n = round(tau / dt_souhaite)
+    dt = tau / n
 
-    ecart = np.abs(T[-1] - T_orbite_precedente)
+    temps = np.arange(nb_orbites * n + 1) * dt
 
-    print("Écart maximal entre orbites (K) :", ecart.max())
+    print(f"Période orbitale : {tau / 60:.4f} min")
+    print(f"Pas temporel : {dt:.6f} s")
 
-    print("Écart entre les deux dernières orbites (K) :", ecart)
-    print("Écart maximal (K) :", ecart.max())
+    # Résultats pour la comparaison
+    resultats = []
+    min_globaux = []
+    max_globaux = []
 
-    print("Températures finales (K) :", T[-1])
-    print("Températures minimales (K) :", T.min(axis=0))
-    print("Températures maximales (K) :", T.max(axis=0))
+    for nom, (alpha, epsilon) in revetements.items():
 
-    n = int(tau / dt)
+        print(f"\n--- {nom} ---")
 
-    T_derniere_orbite = T[-(n + 1):]
+        # Chaque matériau part des mêmes conditions initiales
+        temperatures = np.full(6, 290.0)
 
-    print("Minima périodiques (°C) :",
-          T_derniere_orbite.min(axis=0) - 273.15)
+        # Système différentiel pour ce matériau
+        f = lambda t, T: derivees(
+            t, T, C, A, alpha, epsilon,
+            q_soleil, beta, tau, f_E,
+            a, q_IR, G
+        )
 
-    print("Maxima périodiques (°C) :",
-          T_derniere_orbite.max(axis=0) - 273.15)
+        T = np.zeros((len(temps), 6))
+        T[0] = temperatures
+
+        # Intégration RK4
+        for i in range(len(temps) - 1):
+            T[i + 1] = rk4(
+                f, temps[i], T[i], dt
+            )
+
+        # Les deux dernières orbites,
+        # échantillonnées aux mêmes phases
+        derniere = T[-(n + 1):]
+        precedente = T[-(2*n + 1):-n]
+
+        ecart = np.max(
+            np.abs(derniere - precedente)
+        )
+        # Première orbite satisfaisant le critère de périodicité
+        orbite_convergence = None
+
+        for k in range(1, nb_orbites):
+            orbite_actuelle = T[k * n:(k + 1) * n + 1]
+            orbite_precedente = T[(k - 1) * n:k * n + 1]
+
+            ecart_k = np.max(np.abs(orbite_actuelle - orbite_precedente))
+
+            if ecart_k < tolerance:
+                orbite_convergence = k + 1
+                break
+
+        print(f"Première orbite satisfaisant le critère : "
+              f"{orbite_convergence}")
+
+        print(f"Écart entre orbites : {ecart:.3e} K")
+
+        if ecart < tolerance:
+            print("Critère de périodicité satisfait.")
+        else:
+            print("Critère NON satisfait : augmenter nb_orbites.")
+
+        # Extrema sur la dernière orbite
+        minima = derniere.min(axis=0) - 273.15
+        maxima = derniere.max(axis=0) - 273.15
+
+        print("Minima (°C) :", np.round(minima, 3))
+        print("Maxima (°C) :", np.round(maxima, 3))
+
+        min_globaux.append(minima.min())
+        max_globaux.append(maxima.max())
+
+        # Conserver les résultats de chaque face
+        for j, face in enumerate(faces):
+            resultats.append([
+                nom, alpha, epsilon,
+                face, minima[j], maxima[j],
+                ecart, nb_orbites
+            ])
+
+        # Graphique du scénario de référence
+        if nom == "Aluminium poli":
+
+            plt.figure(figsize=(10, 5))
+
+            for j, face in enumerate(faces):
+                plt.plot(
+                    temps / 60,
+                    T[:, j] - 273.15,
+                    label=face
+                )
+
+            plt.xlabel("Temps (min)")
+            plt.ylabel("Température (°C)")
+            plt.title("CubeSat sans revêtement - aluminium poli")
+            plt.legend()
+            plt.grid()
+            plt.tight_layout()
+
+            plt.savefig(
+                "temperatures_reference.pdf",
+                bbox_inches="tight"
+            )
+            plt.show()
+
+    # Sauvegarder les résultats dans un CSV
+    with open(
+        "resultats_revetements.csv",
+        "w",
+        newline="",
+        encoding="utf-8"
+    ) as fichier:
+
+        writer = csv.writer(fichier)
+
+        writer.writerow([
+            "Revetement", "alpha", "epsilon",
+            "Face", "T_min_C", "T_max_C",
+            "Ecart_K", "Nb_orbites"
+        ])
+
+        writer.writerows(resultats)
 
 
-    for j, face in enumerate(faces):
-        plt.plot(temps / 60, T[:, j] - 273.15, label=face)
+    # Graphique comparatif : écarts par rapport à l'aluminium poli
 
-    plt.xlabel("Temps (min)")
-    plt.ylabel("Température (°C)")
-    plt.title("Évolution thermique du CubeSat")
+    noms = list(revetements.keys())
+
+    minima = np.array(min_globaux)
+    maxima = np.array(max_globaux)
+
+    delta_min = minima - minima[0]
+    delta_max = maxima - maxima[0]
+
+    x = np.arange(len(noms))
+    largeur = 0.35
+
+    plt.figure(figsize=(10, 5))
+
+    plt.bar(x - largeur / 2, delta_min, largeur,
+            color="royalblue", label="Écart du minimum")
+
+    plt.bar(x + largeur / 2, delta_max, largeur,
+            color="firebrick", label="Écart du maximum")
+
+    plt.axhline(0, color="black", linewidth=0.8)
+
+    plt.xticks(x, noms, rotation=20, ha="right")
+    plt.ylabel("Écart par rapport à l'aluminium poli (°C)")
+    plt.title("Influence des revêtements sur les températures extrêmes")
     plt.legend()
-    plt.grid()
-
+    plt.grid(axis="y", alpha=0.2)
     plt.tight_layout()
-    plt.savefig("temperatures_reference.pdf", bbox_inches="tight")
-    plt.show()
+
+    plt.savefig("comparaison_relative.pdf", bbox_inches="tight")
+    plt.close()
+
+
+    # Étude de sensibilité à la conductance thermique
+
+    for G_test in [0.1, 10.0]:
+        print(f"\n=== G = {G_test} W/K ===")
+
+        min_G = []
+        max_G = []
+        convergences = []
+
+        for nom, (alpha, epsilon) in revetements.items():
+
+            T_actuelle = np.full(6, 290.0)
+            precedente = None
+            orbite_conv = None
+
+            f = lambda t, T: derivees(
+                t, T, C, A, alpha, epsilon,
+                q_soleil, beta, tau, f_E,
+                a, q_IR, G_test
+            )
+
+            for k in range(1, nb_orbites + 1):
+
+                orbite = np.zeros((n + 1, 6))
+                orbite[0] = T_actuelle
+
+                for i in range(n):
+                    t = ((k - 1) * n + i) * dt
+                    orbite[i + 1] = rk4(
+                        f, t, orbite[i], dt
+                    )
+
+                T_actuelle = orbite[-1].copy()
+
+                if precedente is not None:
+                    ecart = np.max(
+                        np.abs(orbite - precedente)
+                    )
+
+                    if ecart < tolerance:
+                        orbite_conv = k
+                        break
+
+                precedente = orbite
+
+            if orbite_conv is None:
+                print(f"{nom}: non convergé")
+                min_G.append(np.nan)
+                max_G.append(np.nan)
+                convergences.append(None)
+            else:
+                min_G.append(orbite.min() - 273.15)
+                max_G.append(orbite.max() - 273.15)
+                convergences.append(orbite_conv)
+
+        print("\nComparaison avec l'aluminium poli :")
+
+        for i, nom in enumerate(revetements):
+            dmin = min_G[i] - min_G[0]
+            dmax = max_G[i] - max_G[0]
+
+            print(f"{nom:20s} "
+                  f"Delta Tmin = {dmin:+8.2f} °C | "
+                  f"Delta Tmax = {dmax:+8.2f} °C | "
+                  f"Nconv = {convergences[i]}")
+
+
+
 
 
 if __name__ == "__main__":
